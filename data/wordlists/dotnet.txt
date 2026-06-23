@@ -1,0 +1,68 @@
+# Wraith ASP.NET / IIS wordlist.
+# Auto-merged when the fingerprint reports ASP.NET or IIS. Select: -W dotnet
+
+web.config
+web.config.bak
+web.config.old
+web.config.txt
+global.asax
+global.asax.bak
+appsettings.json
+appsettings.Development.json
+appsettings.Production.json
+appsettings.Staging.json
+machine.config
+default.aspx
+home.aspx
+index.aspx
+login.aspx
+logout.aspx
+account/login
+Account/Login
+Account/Register
+errorpage.aspx
+error.aspx
+
+# diagnostics & handlers
+trace.axd
+elmah.axd
+glimpse.axd
+WebResource.axd
+ScriptResource.axd
+Telerik.Web.UI.WebResource.axd
+Telerik.Web.UI.DialogHandler.aspx
+
+# api / services
+api
+api/values
+swagger
+swagger/index.html
+swagger/ui/index
+swagger/v1/swagger.json
+hangfire
+signalr
+signalr/hubs
+odata
+odata/$metadata
+service.svc
+service.asmx
+
+# data & folders
+App_Data
+App_Data/database.mdf
+App_Data/aspnetdb.mdf
+App_Code
+App_Browsers
+bin
+bin/Debug
+aspnet_client
+
+# common cms on .net
+DesktopModules
+Portals/0
+Portals/_default
+sitefinity
+umbraco
+umbraco/Default.aspx
+sitecore
+sitecore/login

@@ -1,0 +1,18 @@
+# reports and scan output
+report*.json
+*.report.json
+*.log
+
+# os / editor cruft
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# ruby / bundler
+/.bundle/
+vendor/bundle/
+
+# render artifacts
+docs/_raw.png

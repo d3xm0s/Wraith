@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { background:#0a0a0f; margin:0; padding:44px; }
+  .term {
+    display:inline-block; background:#14151d; border-radius:11px;
+    border:1px solid #262838; overflow:hidden;
+    box-shadow:0 18px 50px rgba(0,0,0,.55);
+  }
+  .bar { background:#1d1f2b; padding:11px 15px; display:flex; align-items:center; }
+  .dot { width:12px; height:12px; border-radius:50%; margin-right:8px; }
+  .r{background:#ff5f57} .y{background:#febc2e} .g{background:#28c840}
+  .title { color:#7a7f8c; font:12px 'Fira Code',monospace; margin-left:14px; }
+  pre {
+    margin:0; padding:18px 24px 22px;
+    font:14px/1.5 'Fira Code','DejaVu Sans Mono',monospace;
+    color:#c8ccd4; white-space:pre;
+  }
+  .cy{color:#56b6c2} .mg{color:#c678dd} .gn{color:#98c379}
+  .yl{color:#e5c07b} .rd{color:#e06c75} .gr{color:#6b7280}
+  .b{font-weight:bold;color:#e8eaf0}
+</style>
+</head>
+<body>
+<div class="term">
+  <div class="bar">
+    <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+    <span class="title">wraith · example.com</span>
+  </div>
+<pre><span class="cy"> ██╗    ██╗██████╗  █████╗ ██╗████████╗██╗  ██╗
+ ██║    ██║██╔══██╗██╔══██╗██║╚══██╔══╝██║  ██║
+ ██║ █╗ ██║██████╔╝███████║██║   ██║   ███████║
+ ██║███╗██║██╔══██╗██╔══██║██║   ██║   ██╔══██║
+ ╚███╔███╔╝██║  ██║██║  ██║██║   ██║   ██║  ██║
+  ╚══╝╚══╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝   ╚═╝   ╚═╝  ╚═╝</span>
+
+  <span class="b">WRAITH</span><span class="gr">  ·  Web Recon &amp; Attack-surface Inspection Toolkit  </span><span class="b">v1.0.0</span>
+  <span class="mg">by d3xm0s</span><span class="gr">  ·  point it at a domain and it maps the surface for you</span>
+  <span class="gr">authorized testing only</span>
+
+<span class="cy b">== DNS ==</span>
+  <span class="b">A       </span>172.66.147.243
+  <span class="b">A       </span>104.20.23.154
+  <span class="b">AAAA    </span>2606:4700:10::ac42:93f3
+  <span class="b">NS      </span>hera.ns.cloudflare.com
+  <span class="b">TXT     </span>v=spf1 -all
+  <span class="gr">brute forcing subdomains ...</span>
+  <span class="gn">+</span> www.example.com                    <span class="gr">104.20.23.154</span>
+  <span class="gr">1 subdomain(s) resolved</span>
+
+<span class="cy b">== TLS certificate ==</span>
+  <span class="b">Subject </span>/CN=example.com
+  <span class="b">Issuer  </span>/C=US/O=SSL Corporation/CN=Cloudflare TLS Issuing ECC CA 3
+  <span class="b">Valid   </span>2026-05-31T21:39:12Z -&gt; 2026-08-29T21:41:26Z
+  <span class="b">SigAlg  </span>ecdsa-with-SHA256
+  <span class="b">SANs    </span>example.com, *.example.com
+
+<span class="cy b">== Ports ==</span>
+  <span class="gn">80    </span>http
+  <span class="gn">443   </span>https
+  <span class="gn">8080  </span>http-proxy
+  <span class="gn">8443  </span>https-alt
+  <span class="gr">4 open port(s)</span>
+
+<span class="cy b">== Target ==</span>
+  <span class="b">URL     </span>https://example.com
+  <span class="b">Status  </span><span class="gn">200</span>
+  <span class="b">Title   </span>Example Domain
+  <span class="b">Server  </span>cloudflare
+  <span class="b">Tech    </span>Cloudflare
+
+<span class="cy b">== Header audit ==</span>
+  <span class="yl">[med ]</span> Missing Content-Security-Policy
+  <span class="yl">[med ]</span> Missing Strict-Transport-Security (HSTS)
+  <span class="yl">[med ]</span> Missing X-Frame-Options
+  <span class="gr">[low ]</span> Stack disclosure via server
+        <span class="gr">server: cloudflare</span>
+
+<span class="cy b">== Content discovery ==</span>
+  <span class="gr">host returns 404 for unknown paths, no soft-404 filter needed</span>
+  <span class="gr">0 path(s) kept from 472 candidates</span></pre>
+</div>
+</body>
+</html>

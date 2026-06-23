@@ -1,0 +1,396 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "optparse"
+require "time"
+require "uri"
+require_relative "../lib/wraith"
+
+module Wraith
+  # CLI entry point. One target in, full surface map out. Flags live in parse().
+  class CLI
+    def self.start(argv)
+      new.run(argv)
+    end
+
+    def run(argv)
+      @options = parse(argv)
+
+      return run_jwt if @options[:jwt]
+
+      resolve_target
+      $stdout.puts Banner.render unless @options[:no_banner]
+
+      @client   = build_client
+      @reporter = Reporter.new
+      @report   = {
+        target:       @options[:url],
+        host:         @host,
+        generated_at: Time.now.utc.iso8601,
+        tool:         "wraith #{VERSION}"
+      }
+      @discovered = {}
+      @secrets    = SecretScanner.new
+
+      dns_phase       unless @options[:no_dns]
+      tls_phase       if    @uri.scheme == "https" && !@options[:no_tls]
+      ports_phase     unless @options[:no_ports]
+
+      base = http_baseline
+      if base.status.zero?
+        warn "  target did not respond over HTTP (#{base.error}); skipping web phases"
+        return finish
+      end
+
+      header_phase(base)
+      cors_phase
+      harvest_phase
+      crawl_phase(base)
+      bruteforce_phase
+      secret_phase unless @options[:no_secrets]
+
+      finish
+    rescue Interrupt
+      warn "\naborted by user"
+      exit 130
+    end
+
+    private
+
+    # -- phases --------------------------------------------------------------
+
+    def dns_phase
+      @reporter.section("DNS")
+      dns = DnsRecon.new(@host)
+      records = dns.records
+      @reporter.dns_records(records)
+      @report[:dns] = { records: records.map(&:to_h) }
+
+      return if @options[:no_subdomains]
+
+      @reporter.note("brute forcing subdomains ...")
+      subs = dns.subdomains(on_hit: ->(record) { @reporter.subdomain(record) })
+      @report[:dns][:subdomains] = subs.map(&:to_h)
+      @reporter.count_summary(subs.size, "subdomain(s) resolved")
+    end
+
+    def tls_phase
+      @reporter.section("TLS certificate")
+      result = TlsInspector.new(host: @host, port: @uri.port).inspect_cert
+      @reporter.tls(result)
+      @report[:tls] = result.to_h
+    end
+
+    def ports_phase
+      @reporter.section("Ports")
+      open = PortScan.new(host: @host, on_open: ->(entry) { @reporter.open_port(entry) }).run
+      @reporter.count_summary(open.size, "open port(s)")
+      @report[:ports] = open.map(&:to_h)
+    end
+
+    def http_baseline
+      base = @client.get(@options[:url])
+      tech = Fingerprint.new(headers: base.headers, body: base.body).detect
+
+      @reporter.section("Target")
+      @reporter.target_summary(base, tech)
+      @report[:status] = base.status
+      @report[:tech]   = tech
+      @tech            = tech
+      @secrets.scan(base.url, base.body)
+      base
+    end
+
+    def header_phase(base)
+      @reporter.section("Header audit")
+      list = HeaderAudit.new(base.headers).findings
+      @reporter.findings(list)
+      (@report[:findings] ||= {})[:headers] = list.map(&:to_h)
+    end
+
+    def cors_phase
+      @reporter.section("CORS")
+      list = CorsCheck.new(client: @client, url: @options[:url]).findings
+      @reporter.findings(list)
+      (@report[:findings] ||= {})[:cors] = list.map(&:to_h)
+    end
+
+    def harvest_phase
+      @reporter.section("robots & sitemap")
+      urls = Harvester.new(client: @client, base_url: @options[:url]).urls.first(80)
+      if urls.empty?
+        @reporter.note("nothing advertised in robots.txt or sitemap.xml")
+        return
+      end
+
+      urls.each { |url| probe_and_record(url) }
+      @reporter.count_summary(urls.size, "url(s) advertised by the site")
+    end
+
+    def crawl_phase(base)
+      return if @options[:no_crawl]
+
+      @reporter.section("Crawl")
+      crawler = Crawler.new(
+        client:    @client,
+        base_url:  @options[:url],
+        max_depth: @options[:depth],
+        on_hit:    ->(res) { record(res); @reporter.hit(res) }
+      )
+      pages = crawler.run(seed_body: base.body)
+      pages.each { |res| @secrets.scan(res.url, res.body) }
+      @reporter.count_summary(pages.size, "page(s) reached by crawling")
+    end
+
+    def bruteforce_phase
+      return if @options[:no_bruteforce]
+
+      @reporter.section("Content discovery")
+      words = build_wordlist
+      calibrator = Calibrator.new(client: @client, base_url: @options[:url]).calibrate
+      @reporter.note(calibrator.summary)
+
+      throttled = false
+      hits = ContentScan.new(
+        client:   @client,
+        base_url: @options[:url],
+        wordlist: words,
+        threads:  @options[:threads],
+        match:    @options[:match],
+        soft404:  ->(res) { calibrator.soft_404?(res) },
+        delay:    effective_delay,
+        retries:  @options[:retries],
+        on_hit:   ->(res) { record(res); @reporter.hit(res) },
+        on_event: lambda do |event|
+          next unless event == :rate_limited
+
+          throttled = true
+          @reporter.note("rate-limited (429) - stopped early. retry with --delay 0.5 or fewer --threads")
+        end
+      ).run
+
+      if throttled
+        @report[:content_rate_limited] = true
+        @reporter.count_summary(hits.size, "path(s) kept before the target rate-limited us (partial)")
+      else
+        @reporter.count_summary(hits.size, "path(s) kept from #{words.size} candidates")
+      end
+    end
+
+    # explicit --delay wins; otherwise derive a per-worker delay from --rate
+    def effective_delay
+      return @options[:delay] if @options[:delay].positive?
+      return 0 unless @options[:rate]&.positive?
+
+      (@options[:threads].to_f / @options[:rate]).round(3)
+    end
+
+    # base list (custom > named > default), plus the stack list if we matched one
+    def build_wordlist
+      words = load_wordlist(base_wordlist_path)
+
+      unless @options[:no_auto_wordlist]
+        stack_lists_for(@tech).each do |name|
+          path = bundled_wordlist(name)
+          next unless File.exist?(path)
+
+          words.concat(load_wordlist(path))
+          @reporter.note("stack match, merged the #{name} wordlist")
+        end
+      end
+
+      words.uniq
+    end
+
+    def base_wordlist_path
+      return @options[:wordlist] if @options[:wordlist]
+      return bundled_or_die(@options[:wordlist_name]) if @options[:wordlist_name]
+
+      DEFAULT_WORDLIST
+    end
+
+    STACK_WORDLISTS = {
+      "Next.js"   => "nextjs",
+      "React"     => "nextjs",
+      "ASP.NET"   => "dotnet",
+      "IIS"       => "dotnet",
+      "PHP"       => "php",
+      "WordPress" => "php"
+    }.freeze
+
+    def stack_lists_for(tech)
+      Array(tech).filter_map { |name| STACK_WORDLISTS[name] }.uniq
+    end
+
+    def bundled_wordlist(name)
+      File.join(Wraith::ROOT, "data", "wordlists", "#{name}.txt")
+    end
+
+    def bundled_or_die(name)
+      path = bundled_wordlist(name)
+      return path if File.exist?(path)
+
+      warn "error: unknown wordlist '#{name}'. Available: #{available_wordlists.join(', ')}"
+      exit 2
+    end
+
+    def available_wordlists
+      Dir[File.join(Wraith::ROOT, "data", "wordlists", "*.txt")]
+        .map { |file| File.basename(file, ".txt") }.sort
+    end
+
+    def secret_phase
+      @reporter.section("Secrets & interesting strings")
+      hits = @secrets.hits
+      @reporter.secrets(hits)
+      @report[:secrets] = hits.map(&:to_h)
+    end
+
+    def finish
+      @report[:discovered] = @discovered.values.sort_by(&:url).map do |res|
+        { url: res.url, status: res.status, length: res.length, response_ms: res.elapsed_ms }
+      end
+      @reporter.write_json(@options[:output], @report) if @options[:output]
+    end
+
+    def run_jwt
+      $stdout.puts Banner.render unless @options[:no_banner]
+      reporter = Reporter.new
+      reporter.section("JWT analysis")
+      reporter.jwt(JwtAnalyzer.new(@options[:jwt]).analyze)
+    end
+
+    # -- helpers -------------------------------------------------------------
+
+    def probe_and_record(url)
+      res = @client.get(url)
+      return if res.status.zero?
+
+      record(res)
+      @secrets.scan(res.url, res.body)
+      @reporter.hit(res)
+    end
+
+    def record(res)
+      @discovered[res.url] = res
+    end
+
+    def build_client
+      HttpClient.new(
+        timeout:    @options[:timeout],
+        insecure:   @options[:insecure],
+        proxy:      @options[:proxy],
+        user_agent: @options[:user_agent],
+        headers:    @options[:headers]
+      )
+    end
+
+    def resolve_target
+      @options[:url] ||= @leftover&.shift
+      unless @options[:url]
+        warn "error: a target is required. Example: wraith example.com"
+        exit 2
+      end
+
+      @options[:url] = normalize_target(@options[:url])
+      @uri  = URI(@options[:url])
+      @host = @uri.host
+    end
+
+    def parse(argv)
+      options = default_options
+
+      parser = OptionParser.new do |o|
+        o.banner = "usage: wraith TARGET [options]\n" \
+                   "       give it a domain or url and it maps the whole surface\n\n"
+
+        o.on("-u", "--url URL", "target (also accepted as a positional arg)") { |v| options[:url] = v }
+        o.on("-w", "--wordlist FILE", "custom wordlist file for content discovery") { |v| options[:wordlist] = v }
+        o.on("-W", "--wordlist-name NAME", "use a bundled list: common (default), big, nextjs, dotnet, php") { |v| options[:wordlist_name] = v }
+        o.on("-d", "--depth N", Integer, "crawl depth (default 1)") { |v| options[:depth] = v }
+        o.on("-t", "--threads N", Integer, "concurrent workers (default 25)") { |v| options[:threads] = v }
+        o.on("-T", "--timeout SEC", Integer, "per-request timeout (default 10)") { |v| options[:timeout] = v }
+        o.on("--match a,b,c", Array, "only keep these status codes") { |v| options[:match] = v.map(&:to_i) }
+        o.on("--delay SEC", Float, "delay between requests per worker (default 0)") { |v| options[:delay] = v }
+        o.on("--rate N", Integer, "cap total requests per second") { |v| options[:rate] = v }
+        o.on("--retry N", Integer, "retry a 429 up to N times with backoff (default 0)") { |v| options[:retries] = v }
+        o.on("-H", "--header 'K: V'", "extra request header, repeatable") do |v|
+          key, value = v.split(":", 2)
+          options[:headers][key.strip] = value.to_s.strip
+        end
+        o.on("-A", "--user-agent UA", "custom user agent") { |v| options[:user_agent] = v }
+        o.on("--proxy URL", "route requests through an http proxy") { |v| options[:proxy] = v }
+        o.on("-k", "--insecure", "skip TLS certificate verification") { options[:insecure] = true }
+        o.on("-o", "--output FILE", "write a JSON report") { |v| options[:output] = v }
+        o.on("--jwt TOKEN", "decode and audit a JWT, then exit") { |v| options[:jwt] = v }
+
+        o.separator ""
+        o.separator "  phase toggles:"
+        o.on("--fast", "quick pass (skip ports, subdomains, bruteforce)") do
+          options[:no_ports] = options[:no_subdomains] = options[:no_bruteforce] = true
+        end
+        o.on("--no-dns", "skip DNS recon") { options[:no_dns] = true }
+        o.on("--no-subdomains", "skip subdomain brute force") { options[:no_subdomains] = true }
+        o.on("--no-tls", "skip TLS certificate inspection") { options[:no_tls] = true }
+        o.on("--no-ports", "skip the port scan") { options[:no_ports] = true }
+        o.on("--no-crawl", "skip link crawling") { options[:no_crawl] = true }
+        o.on("--no-bruteforce", "skip wordlist content discovery") { options[:no_bruteforce] = true }
+        o.on("--no-auto-wordlist", "do not merge a stack-specific list automatically") { options[:no_auto_wordlist] = true }
+        o.on("--no-secrets", "skip the secret sweep") { options[:no_secrets] = true }
+        o.on("--no-banner", "suppress the banner") { options[:no_banner] = true }
+
+        o.separator ""
+        o.on("--list-wordlists", "list the bundled wordlists and exit") do
+          Dir[File.join(Wraith::ROOT, "data", "wordlists", "*.txt")].sort.each do |file|
+            count = File.readlines(file, chomp: true).count { |l| !l.strip.empty? && !l.strip.start_with?("#") }
+            puts "  #{File.basename(file, '.txt').ljust(10)} #{count} paths"
+          end
+          exit
+        end
+        o.on("-v", "--version", "print version and exit") do
+          puts "wraith #{VERSION}"
+          exit
+        end
+        o.on("-h", "--help", "show this help and exit") do
+          puts o
+          exit
+        end
+      end
+
+      parser.parse!(argv)
+      @leftover = argv
+      options
+    rescue OptionParser::ParseError => e
+      warn "error: #{e.message}"
+      exit 2
+    end
+
+    def default_options
+      {
+        timeout:    10,
+        threads:    25,
+        depth:      1,
+        delay:      0,
+        retries:    0,
+        insecure:   false,
+        headers:    {},
+        user_agent: HttpClient::DEFAULT_UA
+      }
+    end
+
+    def normalize_target(target)
+      target.match?(%r{\Ahttps?://}i) ? target : "https://#{target}"
+    end
+
+    def load_wordlist(path)
+      File.readlines(path, chomp: true)
+          .map(&:strip)
+          .reject { |line| line.empty? || line.start_with?("#") }
+    rescue Errno::ENOENT
+      warn "error: wordlist not found: #{path}"
+      exit 2
+    end
+  end
+end
+
+Wraith::CLI.start(ARGV)

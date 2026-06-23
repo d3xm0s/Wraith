@@ -1,0 +1,77 @@
+# Wraith PHP / WordPress wordlist.
+# Auto-merged when the fingerprint reports PHP or WordPress. Select: -W php
+
+index.php
+index.php.bak
+home.php
+main.php
+config.php
+config.php.bak
+config.php~
+config.php.save
+config.inc.php
+configuration.php
+db.php
+database.php
+connect.php
+conn.php
+settings.php
+functions.php
+init.php
+install.php
+setup.php
+upgrade.php
+update.php
+upload.php
+test.php
+info.php
+phpinfo.php
+shell.php
+cmd.php
+admin.php
+login.php
+auth.php
+
+# runtime config that should never be served
+.user.ini
+php.ini
+.htaccess
+.htpasswd
+composer.json
+composer.lock
+vendor/autoload.php
+
+# tools
+phpmyadmin
+phpMyAdmin
+pma
+adminer.php
+
+# wordpress
+wp-login.php
+wp-admin
+wp-admin/admin-ajax.php
+wp-admin/install.php
+wp-config.php
+wp-config.php.bak
+wp-config.php~
+wp-config.php.save
+wp-config.old
+wp-content
+wp-content/debug.log
+wp-content/uploads
+wp-content/plugins
+wp-content/themes
+wp-includes
+wp-cron.php
+wp-json
+wp-json/wp/v2/users
+xmlrpc.php
+readme.html
+license.txt
+
+# joomla / drupal
+administrator/index.php
+configuration.php-dist
+sites/default/settings.php
+CHANGELOG.txt
